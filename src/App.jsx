@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
-import { supabase } from './lib/supabase'
+import { db } from './lib/api'
 
 const STAGE_COLORS = {
   'Quoting': { bg: '#edfaf2', color: '#1a7a45' },
@@ -372,13 +372,13 @@ export default function App() {
   const [modal, setModal] = useState(null) // { type: 'add' | 'edit' | 'view' | 'settings', sop? }
   const [aiOpen, setAiOpen] = useState(false)
 
-  // Load data from Supabase
+  // Load data
   useEffect(() => {
     const load = async () => {
-      const [{ data: sopsData }, { data: cfgData }] = await Promise.all([
-        supabase.from('sops').select('*').order('created_at', { ascending: false }),
-        supabase.from('sop_config').select('*'),
-      ])
+      let sopsData, cfgData
+      try {
+        ;[sopsData, cfgData] = await Promise.all([db.select('sops'), db.select('sop_config')])
+      } catch (e) { alert('Could not load SOPs: ' + e.message); return }
       setSops(sopsData || [])
       const cfg = { stages: [], discs: [], tags: [] }
       ;(cfgData || []).forEach(row => { if (cfg[row.key] !== undefined) cfg[row.key] = row.value })
@@ -389,10 +389,13 @@ export default function App() {
   }, [])
 
   const saveConfig = async (newCfg) => {
+    const previous = config
     setConfig(newCfg)
-    for (const key of ['stages', 'discs', 'tags']) {
-      await supabase.from('sop_config').upsert({ key, value: newCfg[key] }, { onConflict: 'key' })
-    }
+    try {
+      for (const key of ['stages', 'discs', 'tags']) {
+        await db.upsert('sop_config', { key, value: newCfg[key] })
+      }
+    } catch (e) { setConfig(previous); alert('Not saved: ' + e.message) }
   }
 
   const saveSOP = async (form, existingId) => {
@@ -407,18 +410,21 @@ export default function App() {
       loom_url: form.loom_url,
       doc_url: form.doc_url,
     }
-    if (existingId) {
-      await supabase.from('sops').update(row).eq('id', existingId)
-      setSops(s => s.map(x => x.id === existingId ? { ...x, ...row } : x))
-    } else {
-      const { data } = await supabase.from('sops').insert(row).select().single()
-      if (data) setSops(s => [data, ...s])
-    }
+    try {
+      if (existingId) {
+        await db.update('sops', existingId, row)
+        setSops(s => s.map(x => x.id === existingId ? { ...x, ...row } : x))
+      } else {
+        const data = await db.insert('sops', row)
+        setSops(s => [data, ...s])
+      }
+    } catch (e) { alert('Not saved: ' + e.message); return }
     setModal(null)
   }
 
   const deleteSOP = async (id) => {
-    await supabase.from('sops').delete().eq('id', id)
+    try { await db.delete('sops', id) }
+    catch (e) { alert('Not deleted: ' + e.message); return }
     setSops(s => s.filter(x => x.id !== id))
     setModal(null)
   }
